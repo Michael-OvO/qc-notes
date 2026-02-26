@@ -20,10 +20,43 @@
     }
   }
 
+  var MathRender = {
+    init: function() {
+      var targets = Array.from(document.querySelectorAll('.concept-intro, .problem-card, .section-review'));
+      if (!targets.length) return;
+
+      if (!('IntersectionObserver' in window)) {
+        targets.forEach(renderMath);
+        return;
+      }
+
+      var observer = new IntersectionObserver(function(entries, obs) {
+        entries.forEach(function(entry) {
+          if (entry.isIntersecting) {
+            renderMath(entry.target);
+            obs.unobserve(entry.target);
+          }
+        });
+      }, { rootMargin: '800px 0px' });
+
+      targets.forEach(function(target) {
+        observer.observe(target);
+      });
+
+      // Prime above-the-fold content immediately.
+      targets.forEach(function(target) {
+        if (target.getBoundingClientRect().top < window.innerHeight * 1.2) {
+          renderMath(target);
+          observer.unobserve(target);
+        }
+      });
+    }
+  };
+
   /* Render math inside details elements when opened */
   document.addEventListener('toggle', function(e) {
     if (e.target.tagName === 'DETAILS' && e.target.open) {
-      var body = e.target.querySelector('.detail-body');
+      var body = e.target.querySelector('.detail-body, .quiz-a');
       if (body) renderMath(body);
     }
   }, true);
@@ -51,8 +84,13 @@
   /* --- Progress Tracker --- */
   var Progress = {
     KEY: 'qc-progress',
+    data: {},
+    sectionProblemIds: {},
     init: function() {
       var self = this;
+      this.data = this.getData();
+      this.cacheSections();
+
       document.querySelectorAll('.problem-check').forEach(function(cb) {
         var card = cb.closest('.problem-card');
         if (!card) return;
@@ -63,44 +101,69 @@
           self.updateUI();
         });
       });
+
       this.updateUI();
+
       var resetBtn = document.getElementById('reset-progress');
       if (resetBtn) {
         resetBtn.addEventListener('click', function() {
           if (confirm('Reset all progress?')) {
+            self.data = {};
             localStorage.removeItem(self.KEY);
-            document.querySelectorAll('.problem-check').forEach(function(cb) { cb.checked = false; });
+            document.querySelectorAll('.problem-check').forEach(function(cb) {
+              cb.checked = false;
+            });
             self.updateUI();
           }
         });
       }
     },
-    getData: function() {
-      try { return JSON.parse(localStorage.getItem(this.KEY) || '{}'); } catch(e) { return {}; }
+    cacheSections: function() {
+      var map = {};
+      document.querySelectorAll('.subsection').forEach(function(sec) {
+        var ids = Array.from(sec.querySelectorAll('.problem-card'))
+          .map(function(card) { return card.dataset.problemId; })
+          .filter(Boolean);
+        map[sec.id] = ids;
+      });
+      this.sectionProblemIds = map;
     },
-    isDone: function(id) { return !!this.getData()[id]; },
+    getData: function() {
+      try {
+        return JSON.parse(localStorage.getItem(this.KEY) || '{}');
+      } catch (e) {
+        return {};
+      }
+    },
+    saveData: function() {
+      localStorage.setItem(this.KEY, JSON.stringify(this.data));
+    },
+    isDone: function(id) {
+      return !!this.data[id];
+    },
     setDone: function(id, done) {
-      var d = this.getData();
-      if (done) d[id] = 1; else delete d[id];
-      localStorage.setItem(this.KEY, JSON.stringify(d));
+      if (done) this.data[id] = 1;
+      else delete this.data[id];
+      this.saveData();
     },
     updateUI: function() {
       var total = document.querySelectorAll('.problem-card').length;
-      var done = Object.keys(this.getData()).length;
+      var done = Object.keys(this.data).length;
       var pct = total > 0 ? Math.round(done / total * 100) : 0;
       var fill = document.getElementById('progress-fill');
       var text = document.getElementById('progress-text');
+
       if (fill) fill.style.width = pct + '%';
       if (text) text.textContent = done + ' / ' + total + ' (' + pct + '%)';
+
+      var data = this.data;
       document.querySelectorAll('.nav-subsections li').forEach(function(li) {
-        var target = li.dataset.target;
-        var sec = document.getElementById(target);
-        if (!sec) return;
-        var cards = sec.querySelectorAll('.problem-card');
-        if (cards.length === 0) return;
-        var allDone = Array.from(cards).every(function(c) {
-          return !!Progress.getData()[c.dataset.problemId];
-        });
+        var ids = Progress.sectionProblemIds[li.dataset.target] || [];
+        if (!ids.length) {
+          li.classList.remove('completed');
+          return;
+        }
+        var allDone = ids.every(function(id) { return !!data[id]; });
         li.classList.toggle('completed', allDone);
       });
     }
@@ -114,14 +177,18 @@
       sol.classList.add('started');
       sol.dataset.currentStep = '1';
       var step1 = sol.querySelector('.solution-step[data-step="1"]');
-      if (step1) { step1.classList.add('visible'); renderMath(step1); }
+      if (step1) {
+        step1.classList.add('visible');
+        renderMath(step1);
+      }
       updateSolControls(sol);
       return;
     }
+
     // Next Step
     if (e.target.closest('.next-step-btn')) {
       var sol = e.target.closest('.solution');
-      var cur = parseInt(sol.dataset.currentStep) || 0;
+      var cur = parseInt(sol.dataset.currentStep, 10) || 0;
       var nxt = cur + 1;
       var nxtEl = sol.querySelector('.solution-step[data-step="' + nxt + '"]');
       if (nxtEl) {
@@ -133,6 +200,7 @@
       updateSolControls(sol);
       return;
     }
+
     // Show All
     if (e.target.closest('.show-all-btn')) {
       var sol = e.target.closest('.solution');
@@ -140,7 +208,7 @@
         s.classList.add('visible');
         renderMath(s);
       });
-      var total = parseInt(sol.dataset.totalSteps) || 0;
+      var total = parseInt(sol.dataset.totalSteps, 10) || 0;
       sol.dataset.currentStep = '' + total;
       updateSolControls(sol);
       return;
@@ -148,11 +216,12 @@
   });
 
   function updateSolControls(sol) {
-    var cur = parseInt(sol.dataset.currentStep) || 0;
-    var total = parseInt(sol.dataset.totalSteps) || 0;
+    var cur = parseInt(sol.dataset.currentStep, 10) || 0;
+    var total = parseInt(sol.dataset.totalSteps, 10) || 0;
     var counter = sol.querySelector('.step-counter');
     var nextBtn = sol.querySelector('.next-step-btn');
     var showBtn = sol.querySelector('.show-all-btn');
+
     if (counter) counter.textContent = 'Step ' + cur + ' / ' + total;
     if (nextBtn) nextBtn.disabled = (cur >= total);
     if (showBtn) showBtn.style.display = (cur >= total) ? 'none' : '';
@@ -160,15 +229,28 @@
 
   /* --- Search / Filter --- */
   var Search = {
+    cards: [],
+    sections: [],
+    chapters: [],
     init: function() {
       var input = document.getElementById('search-input');
       var count = document.getElementById('search-count');
       if (!input) return;
+
+      this.cards = Array.from(document.querySelectorAll('.problem-card'));
+      this.sections = Array.from(document.querySelectorAll('.subsection'));
+      this.chapters = Array.from(document.querySelectorAll('.chapter'));
+
+      this.buildIndexIdle();
+
       var debounce;
       input.addEventListener('input', function() {
         clearTimeout(debounce);
-        debounce = setTimeout(function() { Search.run(input.value, count); }, 200);
+        debounce = setTimeout(function() {
+          Search.run(input.value, count);
+        }, 160);
       });
+
       // Ctrl+K / Cmd+K to focus
       document.addEventListener('keydown', function(e) {
         if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
@@ -183,94 +265,193 @@
         }
       });
     },
+    buildIndexIdle: function() {
+      var self = this;
+      var build = function() { self.buildIndex(); };
+      if ('requestIdleCallback' in window) {
+        window.requestIdleCallback(build, { timeout: 1500 });
+      } else {
+        setTimeout(build, 0);
+      }
+    },
+    buildIndex: function() {
+      this.cards.forEach(function(card) {
+        if (card._searchIndex) return;
+        var text = (card.textContent || '').replace(/\s+/g, ' ').toLowerCase();
+        var id = (card.dataset.problemId || '').toLowerCase();
+        card._searchIndex = id + ' ' + text;
+      });
+    },
+    getCardIndex: function(card) {
+      if (!card._searchIndex) {
+        var text = (card.textContent || '').replace(/\s+/g, ' ').toLowerCase();
+        var id = (card.dataset.problemId || '').toLowerCase();
+        card._searchIndex = id + ' ' + text;
+      }
+      return card._searchIndex;
+    },
     run: function(query, countEl) {
       var q = query.trim().toLowerCase();
-      var cards = document.querySelectorAll('.problem-card');
       var shown = 0;
+      var cards = this.cards;
+
       cards.forEach(function(card) {
         if (!q) {
           card.classList.remove('search-hidden');
           shown++;
           return;
         }
-        var text = card.textContent.toLowerCase();
-        var id = (card.dataset.problemId || '').toLowerCase();
-        var match = text.indexOf(q) !== -1 || id.indexOf(q) !== -1;
+        var match = Search.getCardIndex(card).indexOf(q) !== -1;
         card.classList.toggle('search-hidden', !match);
         if (match) shown++;
       });
-      // Also show/hide subsection headers
-      document.querySelectorAll('.subsection').forEach(function(sec) {
-        var visCards = sec.querySelectorAll('.problem-card:not(.search-hidden)');
-        sec.style.display = (q && visCards.length === 0) ? 'none' : '';
+
+      this.sections.forEach(function(sec) {
+        var hasVisibleCard = sec.querySelector('.problem-card:not(.search-hidden)');
+        sec.classList.toggle('search-hidden-section', !!q && !hasVisibleCard);
       });
-      document.querySelectorAll('.chapter').forEach(function(ch) {
-        var visSubs = ch.querySelectorAll('.subsection');
-        var anyVis = Array.from(visSubs).some(function(s) { return s.style.display !== 'none'; });
-        ch.style.display = (q && !anyVis) ? 'none' : '';
+
+      this.chapters.forEach(function(ch) {
+        var hasVisibleSection = ch.querySelector('.subsection:not(.search-hidden-section)');
+        ch.classList.toggle('search-hidden-chapter', !!q && !hasVisibleSection);
       });
-      if (countEl) {
-        if (q) {
-          countEl.textContent = shown + ' of ' + cards.length + ' problems match';
-          countEl.classList.add('visible');
-        } else {
-          countEl.classList.remove('visible');
-        }
+
+      if (!countEl) return;
+      if (q) {
+        countEl.textContent = shown + ' of ' + cards.length + ' problems match';
+        countEl.classList.add('visible');
+      } else {
+        countEl.classList.remove('visible');
       }
     }
   };
 
+  /* --- Reveal Animation --- */
+  var Reveal = {
+    init: function() {
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+      var targets = Array.from(
+        document.querySelectorAll('.chapter > h2, .subsection > h3, .concept-intro, .problem-card, .section-review')
+      );
+      if (!targets.length) return;
+
+      targets.forEach(function(el) {
+        el.classList.add('reveal-ready');
+      });
+
+      if (!('IntersectionObserver' in window)) {
+        targets.forEach(function(el) { el.classList.add('revealed'); });
+        return;
+      }
+
+      var observer = new IntersectionObserver(function(entries, obs) {
+        entries.forEach(function(entry) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('revealed');
+            obs.unobserve(entry.target);
+          }
+        });
+      }, {
+        threshold: 0.08,
+        rootMargin: '0px 0px -10% 0px'
+      });
+
+      targets.forEach(function(el) {
+        observer.observe(el);
+      });
+    }
+  };
+
+  /* --- Back To Top --- */
+  var BackToTop = {
+    btn: null,
+    ticking: false,
+    init: function() {
+      this.btn = document.getElementById('back-to-top');
+      if (!this.btn) return;
+
+      this.btn.addEventListener('click', function() {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+
+      var self = this;
+      window.addEventListener('scroll', function() { self.onScroll(); }, { passive: true });
+      this.onScroll();
+    },
+    onScroll: function() {
+      if (this.ticking || !this.btn) return;
+      var self = this;
+      this.ticking = true;
+      requestAnimationFrame(function() {
+        self.ticking = false;
+        self.btn.classList.toggle('visible', window.scrollY > 700);
+      });
+    }
+  };
+
   /* --- Sidebar Navigation --- */
-  // Section expand/collapse
   document.querySelectorAll('.section-title').forEach(function(title) {
     title.addEventListener('click', function() {
       title.closest('.nav-section').classList.toggle('open');
     });
   });
 
-  // Subsection navigation
+  var sidebar = document.getElementById('sidebar');
+  var overlay = document.getElementById('overlay');
+
   document.querySelectorAll('.nav-subsections li').forEach(function(li) {
     li.addEventListener('click', function() {
       var target = document.getElementById(li.dataset.target);
       if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      document.getElementById('sidebar').classList.remove('open');
-      document.getElementById('overlay').classList.remove('active');
+      if (sidebar) sidebar.classList.remove('open');
+      if (overlay) overlay.classList.remove('active');
     });
   });
 
-  // Scroll spy
-  var spyObserver = new IntersectionObserver(function(entries) {
-    entries.forEach(function(entry) {
-      if (entry.isIntersecting) {
-        document.querySelectorAll('.nav-subsections li').forEach(function(l) {
-          l.classList.toggle('active', l.dataset.target === entry.target.id);
-        });
-      }
+  // Scroll spy with direct element mapping
+  var navMap = {};
+  document.querySelectorAll('.nav-subsections li').forEach(function(li) {
+    navMap[li.dataset.target] = li;
+  });
+  var activeNavId = '';
+
+  if ('IntersectionObserver' in window) {
+    var spyObserver = new IntersectionObserver(function(entries) {
+      entries.forEach(function(entry) {
+        if (!entry.isIntersecting) return;
+        var id = entry.target.id;
+        if (id === activeNavId) return;
+        if (navMap[activeNavId]) navMap[activeNavId].classList.remove('active');
+        if (navMap[id]) navMap[id].classList.add('active');
+        activeNavId = id;
+      });
+    }, { rootMargin: '-10% 0px -65% 0px' });
+
+    document.querySelectorAll('.subsection').forEach(function(s) {
+      spyObserver.observe(s);
     });
-  }, { rootMargin: '-10% 0px -65% 0px' });
-  document.querySelectorAll('.subsection').forEach(function(s) { spyObserver.observe(s); });
+  }
 
   // Mobile sidebar
   var menuBtn = document.getElementById('menu-toggle');
-  var overlay = document.getElementById('overlay');
   if (menuBtn) {
     menuBtn.addEventListener('click', function() {
-      document.getElementById('sidebar').classList.toggle('open');
-      overlay.classList.toggle('active');
+      if (sidebar) sidebar.classList.toggle('open');
+      if (overlay) overlay.classList.toggle('active');
     });
   }
   if (overlay) {
     overlay.addEventListener('click', function() {
-      document.getElementById('sidebar').classList.remove('open');
+      if (sidebar) sidebar.classList.remove('open');
       overlay.classList.remove('active');
     });
   }
 
   /* --- Keyboard Accessibility --- */
   document.addEventListener('keydown', function(e) {
-    // Escape closes mobile sidebar
     if (e.key === 'Escape') {
-      document.getElementById('sidebar').classList.remove('open');
+      if (sidebar) sidebar.classList.remove('open');
       if (overlay) overlay.classList.remove('active');
     }
   });
@@ -280,10 +461,12 @@
     Theme.init();
     Progress.init();
     Search.init();
+    Reveal.init();
+    MathRender.init();
+    BackToTop.init();
+
     // Open first nav section by default
     var first = document.querySelector('.nav-section');
     if (first) first.classList.add('open');
-    // Render visible math
-    renderMath(document.body);
   });
 })();
