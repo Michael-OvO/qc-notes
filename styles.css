@@ -388,9 +388,16 @@ body {
   color: var(--text-secondary);
   font-weight: 400;
 }
+.hero-badges {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  flex-wrap: wrap;
+}
 .hero .course-tag {
   display: inline-block;
-  margin-top: 1rem;
   padding: 0.3rem 0.9rem;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
@@ -404,7 +411,6 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  margin-top: 0.65rem;
   padding: 0.3rem 0.8rem;
   border: 1px solid var(--border-color);
   border-radius: 999px;
